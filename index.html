@@ -351,6 +351,7 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
 #month-label:hover { background: var(--surface2); }
 .autosave-lbl { font-size: 11px; color: var(--muted); transition: color .3s; }
 .autosave-lbl.ok { color: var(--green); }
+.autosave-lbl.warn { color: var(--yellow); }
 
 /* ============================================================
    PAID STATUS BLOCK
@@ -1295,7 +1296,7 @@ html.dev-mode #settings-btn{
   </div>
   <div class="header-zone-right">
     <button class="hbtn" id="back-btn" onclick="goBack()" style="display:none;font-size:13px;padding:5px 9px">← Назад</button>
-    <div id="offline-badge" style="display:none;background:rgba(248,113,113,.15);border:1px solid rgba(248,113,113,.3);border-radius:20px;padding:3px 8px;font-size:11px;font-weight:600;color:var(--red)">📵</div>
+    <div id="offline-badge" onclick="syncBadgeTap()" style="cursor:pointer;display:none;background:rgba(248,113,113,.15);border:1px solid rgba(248,113,113,.3);border-radius:20px;padding:3px 8px;font-size:11px;font-weight:600;color:var(--red)">📵</div>
     <button class="hbtn" onclick="openSection('achievements')" title="Достижения">🏆</button>
     <button class="hbtn" id="settings-btn" onclick="settingsBtnTap()" title="Настройки">⚙️</button>
     <button class="hbtn" id="theme-btn" onclick="toggleTheme()" title="Тема">🌙</button>
@@ -1717,6 +1718,9 @@ html.dev-mode #settings-btn{
    ksettings         — настройки (имена, тема, акцент, паттерн, devMode)
    ktheme            — текущая тема (light/dark), отдельно от ksettings
    kmeter            — серийные номера и даты поверки счётчиков
+   kdirty            — есть изменения, не подтверждённые облаком
+   ksynchash         — отпечаток данных при последней успешной синхронизации
+   ksyncattempt      — отпечаток данных последней попытки записи в облако
    kversions         — история версий/снимков для отката
    kxp / kxp_log     — общий XP и журнал начислений
    kachs             — разблокированные достижения
@@ -1784,6 +1788,8 @@ const BADGE_DURATION = 1500;       // мс показ временного бе�
 const MS_PER_DAY = 864e5;          // мс в сутках
 const AUTOSAVE_DELAY = 1500;       // мс до автосохранения
 const FIREBASE_TIMEOUT = 6000;     // мс таймаут Firebase
+const FIREBASE_WRITE_TIMEOUT = 8000; // мс таймаут записи в облако
+const SYNC_RETRY_MS = 30000;       // мс между повторами синхронизации
 const ANOMALY_THRESHOLD = 2;       // ×N от среднего = аномалия
 const HOLD_DELAY_REDO = 850;       // мс удержание кнопки "Заново"
 const LONGPRESS_DELAY = 400;       // мс длинное нажатие
@@ -1878,10 +1884,45 @@ let longPressTimer=null;
 /* ============================================================ FIREBASE ============================================================ */
 let db=null, DOC=null;
 
-async function fbLoad(){
-  fabLoading(true);
-  // Ждём Firebase SDK если ещё не готов (макс 5 сек)
-  if(!DOC) {
+/* ── Защита данных ──
+   Документ в облаке один и пишется целиком, поэтому запись без предварительного
+   чтения стирает всё остальное. Правила:
+   1. Пока в этой сессии облако не прочитано (cloudReady=false), в него не пишем.
+   2. Изменение сначала ложится на устройство и помечается kdirty; метка снимается
+      только после подтверждённой записи. Повтор — по таймеру, сети и возврату в приложение.
+   3. При чтении сравниваем отпечатки: если облако не менялось с последней
+      синхронизации, отправляем данные устройства; если менялось — спрашиваем. */
+let cloudReady=false, syncState='ok';
+let _syncBusy=false, _autoPending=false, _needPush=false, _pendingConflict=null, _syncNote='';
+let _fbRun=Promise.resolve(false);
+
+function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){appError(e,'lsSet:'+k);}}
+function lsDel(k){try{localStorage.removeItem(k);}catch(e){}}
+function stableStr(v){
+  if(v===null||v===undefined||typeof v!=='object')return JSON.stringify(v===undefined?null:v);
+  if(Array.isArray(v))return '['+v.map(stableStr).join(',')+']';
+  return '{'+Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>JSON.stringify(k)+':'+stableStr(v[k])).join(',')+'}';
+}
+// Порядок ключей Firestore не гарантирует, поэтому отпечаток считаем по отсортированным
+function dataHash(o){
+  const s=stableStr(o);let h=0x811c9dc5;
+  for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}
+  return (h>>>0).toString(16)+':'+s.length;
+}
+function readLocalData(){
+  try{const o=JSON.parse(lsGet('kv5')||'null');return o&&typeof o==='object'&&!Array.isArray(o)?o:null;}catch(e){return null;}
+}
+function countMonths(o){return Object.keys(o||{}).filter(k=>/^[0-9]{4}-[0-9]{2}$/.test(k)).length;}
+function setSyncState(s){syncState=s;updateOnlineStatus();}
+function keepLocalCopy(local){
+  versions.unshift({t:new Date().toISOString(),d:JSON.stringify(local)});
+  if(versions.length>VERSIONS_MAX)versions=versions.slice(0,VERSIONS_MAX);
+  lsSet('kversions',JSON.stringify(versions));
+}
+
+function ensureDoc(){
+  if(DOC)return;
     try {
       if(typeof firebase !== 'undefined') {
         if(!firebase.apps || firebase.apps.length === 0) {
@@ -1893,18 +1934,108 @@ async function fbLoad(){
         _dbg('<span style="color:#fbbf24">Firebase SDK not loaded, using localStorage</span>');
       }
     } catch(e2) { _dbg('Firebase err: '+e2.message); }
+}
+
+// null — сервер подтвердил, что документа нет. Любой сбой, таймаут или ответ
+// из кеша SDK — исключение: это НЕ то же самое, что пустое облако.
+async function readCloud(){
+  ensureDoc();
+  if(!DOC) throw new Error('Firebase not available');
+  const d=await Promise.race([DOC.get(),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_TIMEOUT))]);
+  if(d.metadata&&d.metadata.fromCache) throw new Error('cache only');
+  return d.exists?(d.data()||{}):null;
+}
+
+function adoptCloud(data,hash){
+  allData=data;
+  lsDel('kdirty');lsDel('ksyncattempt');
+  lsSet('ksynchash',hash);
+  lsSet('kv5',JSON.stringify(data));
+}
+
+// Решает, чьи данные главнее, после успешного чтения облака
+function reconcileCloud(cloud){
+  const data=cloud||{},hash=dataHash(data);
+  const local=lsGet('kdirty')?readLocalData():null;
+  const base=lsGet('ksynchash'),attempt=lsGet('ksyncattempt');
+  cloudReady=true;
+  if(!local||dataHash(local)===hash){adoptCloud(data,hash);return;}
+  // Облако пусто или не менялось (либо там наша же последняя попытка) — отправляем устройство
+  if(cloud===null||hash===base||hash===attempt){allData=local;_needPush=true;return;}
+  keepLocalCopy(local);
+  // Устройство ни разу не синхронизировалось: его данные не основаны на облаке, облако важнее
+  if(!base){adoptCloud(data,hash);_syncNote='Загружены данные из облака. Копия с устройства — в истории версий';return;}
+  // kdirty и ksynchash не трогаем до ответа: закрытие приложения не должно решить вопрос молча
+  allData=data;_pendingConflict=local;
+}
+
+// Шаги после применения данных, которые нельзя делать до отрисовки
+function finishReconcile(){
+  if(_syncNote){showFabToast(_syncNote);_syncNote='';}
+  if(_pendingConflict){
+    const local=_pendingConflict,cloudData=allData;_pendingConflict=null;
+    setSyncState('pending');
+    showConfirm(
+      'На этом устройстве есть изменения, которые не дошли до облака, но облако тоже изменилось.<br><br>'+
+      'Устройство: '+countMonths(local)+' мес. Облако: '+countMonths(cloudData)+' мес.<br><br>'+
+      '<b>Да</b> — заменить облако данными устройства.<br><b>Отмена</b> — оставить облако, копия устройства останется в истории версий.',
+      ()=>{allData=local;lsSet('kv5',JSON.stringify(local));refreshAfterSync();pushCloud();},
+      ()=>{adoptCloud(cloudData,dataHash(cloudData));setSyncState('ok');}
+    );
+    return;
   }
+  if(_needPush){_needPush=false;pushCloud();return;}
+  setSyncState(lsGet('kdirty')?'pending':'ok');
+}
+
+function refreshAfterSync(){
   try{
-    if(!DOC) throw new Error('Firebase not available');
-    const d=await Promise.race([DOC.get(),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_TIMEOUT))]);
-    allData=d.exists?(d.data()||{}):{};
+    migrateData();
+    if(allData._achs)lsSet('kachs',JSON.stringify(allData._achs));
+    if(allData._prestige)lsSet('kprestige',JSON.stringify(allData._prestige));
+    loadMonth();updateVerify();updateStreak();updatePrestigeBadge();updateXPDisplay();updateOnboarding();
+    const active=document.querySelector('.page.active');
+    if(active)switchTab(active.id.replace('page-',''));
+  }catch(e){appError(e,'refreshAfterSync');}
+}
+
+// Догоняет облако, если при запуске или записи связи не было
+async function syncCloud(){
+  if(_syncBusy||_fbSaving||_autoPending||!navigator.onLine)return;
+  if(cloudReady&&!lsGet('kdirty'))return;
+  _syncBusy=true;
+  try{
+    if(cloudReady){await pushCloud();return;}
+    const before=dataHash(allData);
+    reconcileCloud(await readCloud());
+    if(dataHash(allData)!==before)refreshAfterSync();
+    finishReconcile();
+  }catch(e){
+    setSyncState('pending');
+  }finally{
+    _syncBusy=false;
+  }
+}
+
+function syncBadgeTap(){
+  haptic(20);
+  showFabToast(syncState==='error'?'Не удалось записать в облако. Данные на устройстве, повторим':'Ждём связь с облаком. Данные на устройстве');
+  syncCloud();
+}
+
+async function fbLoad(){
+  fabLoading(true);
+  _syncBusy=true;
+  try{
+    reconcileCloud(await readCloud());
   }catch(e){
     console.warn('Firebase fallback:', e.message);
-    allData=JSON.parse(localStorage.getItem('kv5')||'{}');
+    allData=readLocalData()||{};
+    _syncNote=cloudReady?'':'Нет связи с облаком. Показана копия с устройства';
   }
   try{
     migrateData(); // F-008: версия данных проверена и при необходимости мигрирована
-    if(!allData['2026-05']){allData['2026-05']=MAY26;fbSave();}
+    if(!allData['2026-05']){allData['2026-05']=MAY26;if(cloudReady)fbSave();}
     if(allData._achs)localStorage.setItem('kachs',JSON.stringify(allData._achs));
     if(allData._prestige)localStorage.setItem('kprestige',JSON.stringify(allData._prestige));
     // Одноразовая очистка мусорных cur-* в несозданных месяцах
@@ -1925,6 +2056,9 @@ async function fbLoad(){
     updateXPDisplay();updateOnboarding();
     checkTariffSuggestion();
       }catch(e){console.error('Render:',e);_dbg('<span style="color:#f87171">RENDER ERR: '+e.message+'</span>');}
+  _syncBusy=false;
+  if(cloudReady)finishReconcile();
+  else{setSyncState('pending');if(_syncNote){showFabToast(_syncNote);_syncNote='';}}
 }
 
 // C-006: защита от гонок состояния Firebase
@@ -1932,24 +2066,46 @@ let _fbSaving=false;
 let _fbPending=false;
 
 async function fbSave(){
-  // Сохраняем версию и локально — всегда немедленно
+  // Сохраняем версию и локально — всегда немедленно. Переполненное хранилище
+  // не должно мешать записи в облако.
   versions.unshift({t:new Date().toISOString(),d:JSON.stringify(allData)});
   if(versions.length>VERSIONS_MAX)versions=versions.slice(0,VERSIONS_MAX);
-  localStorage.setItem('kversions',JSON.stringify(versions));
-  localStorage.setItem('kv5',JSON.stringify(allData));
+  lsSet('kversions',JSON.stringify(versions));
+  lsSet('kv5',JSON.stringify(allData));
+  lsSet('kdirty','1');
+  return pushCloud();
+}
 
+// true — облако подтвердило запись, false — данные пока только на устройстве
+function pushCloud(){
   // Если уже идёт сохранение — помечаем что нужен ещё один проход
-  if(_fbSaving){_fbPending=true;return;}
+  if(_fbSaving){_fbPending=true;return _fbRun;}
+  if(!cloudReady||!navigator.onLine||!DOC){setSyncState('pending');return Promise.resolve(false);}
+  _fbRun=pushLoop();
+  return _fbRun;
+}
+
+async function pushLoop(){
   _fbSaving=true;
   try{
     do{
       _fbPending=false;
-      const snapshot=JSON.stringify(allData);
-      await DOC.set(allData);
+      const snapshot=JSON.parse(JSON.stringify(allData));
+      const hash=dataHash(snapshot);
+      lsSet('ksyncattempt',hash);
+      await Promise.race([DOC.set(snapshot),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_WRITE_TIMEOUT))]);
+      lsSet('ksynchash',hash);
       // Если данные изменились пока шло сохранение — повторяем
     }while(_fbPending);
+    lsDel('kdirty');lsDel('ksyncattempt');
+    setSyncState('ok');
+    return true;
   }catch(e){
-    // Firebase недоступен — данные уже в localStorage
+    // Перед повтором облако читаем заново: за это время его могло изменить другое устройство
+    cloudReady=false;
+    setSyncState('error');
+    appError(e,'pushLoop');
+    return false;
   }finally{
     _fbSaving=false;
   }
@@ -2728,7 +2884,7 @@ function loadMonth(){
 }
 
 function onInput(){
-  render();clearTimeout(autoTimer);autoTimer=setTimeout(autoSave,AUTOSAVE_DELAY);
+  render();clearTimeout(autoTimer);_autoPending=true;autoTimer=setTimeout(autoSave,AUTOSAVE_DELAY);
 }
 
 // C-005: единственная точка входа для cur-* — поле само ничего не делает,
@@ -2795,6 +2951,7 @@ function receiptFieldLeave(){
 }
 
 async function autoSave(){
+  _autoPending=false;
   _lastSavedSnapshot=JSON.stringify(allData);
   const m=curMonth(),data={};
   document.querySelectorAll('input[type=number]').forEach(el=>{if(el.value!=='')data[el.id]=parseFloat(el.value);});
@@ -2802,10 +2959,10 @@ async function autoSave(){
   if(allData[m]&&allData[m]._achs)data._achs=allData[m]._achs;
   if(allData[m]&&allData[m]._accepted)data._accepted=true;
   allData[m]=data;
-  await fbSave();
+  const saved=await fbSave();
   const lbl=document.getElementById('autosave-lbl');
   const t=new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
-  if(lbl){lbl.textContent='Сохранено в '+t+' ✓';lbl.className='autosave-lbl ok';setTimeout(()=>{lbl.textContent='';lbl.className='autosave-lbl';},TOOLTIP_DURATION);}
+  if(lbl){lbl.textContent=saved?'Сохранено в '+t+' ✓':'На устройстве · в облако отправим при связи';lbl.className='autosave-lbl '+(saved?'ok':'warn');setTimeout(()=>{lbl.textContent='';lbl.className='autosave-lbl';},TOOLTIP_DURATION);}
   haptic(50);
   if(settings.sounds)playSound('save');
   showSaveWave();
@@ -2814,6 +2971,7 @@ async function autoSave(){
 }
 
 async function autoArchive(){
+  if(!cloudReady)return;
   const now=new Date(),k='last_arch',kAttempt='last_arch_attempt',last=localStorage.getItem(k);
   if(!last||new Date(last).getMonth()!==now.getMonth()){
     // Если сеть недоступна, не долбим Firestore на каждый автосейв —
@@ -5684,10 +5842,15 @@ window.addEventListener('devicemotion',e=>{
 /* П51: оффлайн-индикатор */
 function updateOnlineStatus(){
   const badge=document.getElementById('offline-badge');
-  if(badge)badge.style.display=navigator.onLine?'none':'inline-block';
+  if(!badge)return;
+  const offline=!navigator.onLine;
+  badge.style.display=(offline||syncState!=='ok')?'inline-block':'none';
+  badge.textContent=offline?'📵':(syncState==='error'?'⚠️':'⏳');
 }
-window.addEventListener('online',updateOnlineStatus);
+window.addEventListener('online',()=>{updateOnlineStatus();syncCloud();});
 window.addEventListener('offline',updateOnlineStatus);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncCloud();});
+setInterval(syncCloud,SYNC_RETRY_MS);
 
 /* П52: автопредложение тарифов */
 function checkTariffSuggestion(){
