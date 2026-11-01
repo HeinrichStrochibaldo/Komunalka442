@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Коммуналка">
@@ -136,10 +136,11 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 /* ============================================================
    HEADER
    ============================================================ */
+:root { --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); }
 header {
   display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
   align-items: center; gap: 10px;
-  padding: 18px 24px 14px; border-bottom: 1px solid var(--border);
+  padding: calc(18px + var(--sat)) 24px 14px; border-bottom: 1px solid var(--border);
   position: sticky; top: 0; background: var(--bg); z-index:var(--z-header);
   transition: box-shadow .25s cubic-bezier(.4,0,.2,1);
 }
@@ -254,7 +255,7 @@ header.scrolled { box-shadow: var(--shadow-md); }
 .page {
   flex: 0 0 100%;
   width: 100%;
-  padding: 20px 24px 100px;
+  padding: 20px 24px calc(var(--float-h, 84px) + 16px);
   max-width: 960px;
   box-sizing: border-box;
   pointer-events: none;
@@ -513,7 +514,7 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
    FLOATING BOTTOM BAR
    ============================================================ */
 #float-bar {
-  position: fixed; bottom: 0; left: 0; right: 0;
+  position: fixed; bottom: 0; left: 0; right: 0; padding-bottom: var(--sab);
   background: var(--surface); border-top: 1px solid var(--border);
   z-index:var(--z-float-bar); touch-action: none;
   transition: transform .35s cubic-bezier(.32,1,.6,1);
@@ -916,13 +917,30 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
   .month-bar { gap: 4px; }
   .month-bar .btn-sm { padding: 3px 7px; font-size: 11px; }
   .month-bar .nav-btn { padding: 5px 10px; font-size: 14px; }
+  header { grid-template-columns: minmax(0,1fr) auto auto; }
+  #app-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 430px) {
+  header { gap: 6px; }
+  .header-zone-right { gap: 4px; }
+  .hbtn { padding: 4px 6px; font-size: 15px; }
+  #app-title { font-size: 17px; }
+  #streak-badge { padding: 3px 7px; }
+}
+@media (max-width: 360px) {
+  #app-title { font-size: 15px; }
+  .streak-unit { display: none; }
+  .month-center { gap: 2px; }
+  #month-label { font-size: 13px; padding: 4px 2px; }
+  .month-bar .nav-btn { padding: 4px 7px; font-size: 13px; }
+  .month-bar .btn-sm { padding: 3px 5px; font-size: 10px; }
 }
 
 /* ============================================================
    FAB — быстрый ввод
    ============================================================ */
 #fab {
-  position: fixed; bottom: 80px; right: 20px; z-index:var(--z-fab);
+  position: fixed; bottom: calc(var(--float-h, 68px) + 12px); right: 20px; z-index:var(--z-fab);
   width: 56px; height: 56px; border-radius: var(--radius-full);
   background: var(--accent); color: #fff; font-size: 22px;
   border: none; cursor: pointer; box-shadow: 0 4px 20px rgba(0,0,0,.4);
@@ -977,7 +995,7 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
 }
 #sheet-backdrop.show { opacity: 1; pointer-events: auto; }
 #bottom-sheet {
-  position: fixed; left: 0; right: 0; bottom: 0;
+  position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: var(--sab);
   z-index:var(--z-sheet); background: var(--surface);
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   border-top: 1px solid var(--border);
@@ -1100,7 +1118,7 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
    П53: PWA install toast
    ============================================================ */
 #pwa-toast {
-  position: fixed; bottom: 80px; left: 16px; right: 16px;
+  position: fixed; bottom: calc(var(--float-h, 68px) + 12px); left: 16px; right: 16px;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 14px; padding: 16px; z-index:var(--z-toast);
   box-shadow: 0 8px 32px rgba(0,0,0,.4);
@@ -1152,7 +1170,7 @@ input.meter-locked:focus { border-color: var(--border) !important; }
 }
 #section-overlay-header {
   display: flex; align-items: center; gap: 12px;
-  padding: 18px 20px 14px;
+  padding: calc(18px + var(--sat)) 20px 14px;
   border-bottom: 1px solid var(--border);
   position: sticky; top: 0; background: var(--bg); z-index:var(--z-inner);
 }
@@ -1291,7 +1309,7 @@ html.dev-mode #settings-btn{
     <span class="header-sub" style="font-size:10px;color:var(--muted);margin-top:1px">Трекер расходов</span>
   </div>
   <div class="header-zone-center">
-    <span id="streak-badge" onclick="openStreakPopup()" style="cursor:pointer">🔥 <span id="streak-count">0</span> мес.</span>
+    <span id="streak-badge" onclick="openStreakPopup()" style="cursor:pointer">🔥 <span id="streak-count">0</span><span class="streak-unit"> мес.</span></span>
     <span id="prestige-badge" onclick="openPrestigePopup()" style="cursor:pointer;display:none;margin-left:6px;color:var(--yellow)"></span>
   </div>
   <div class="header-zone-right">
@@ -1313,6 +1331,7 @@ html.dev-mode #settings-btn{
   </div>
   <div id="section-overlay-content"></div>
   <div id="tariffs-overlay-content" style="display:none;padding:20px 20px 100px">
+    <div id="tariff-lock-note" style="display:none;font-size:13px;line-height:1.5;color:var(--muted);background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:16px"></div>
     <div class="sec-title">💧 Вода</div>
     <div class="tar-row"><div class="tar-row-label"><label>ГВС (вода)</label><div class="tar-hist" id="tarhist-gvs-voda"></div></div><input type="number" id="t-gvs-voda" step="0.0001" oninput="onInput()"></div>
     <div class="tar-row"><div class="tar-row-label"><label>ХВС</label><div class="tar-hist" id="tarhist-hvs"></div></div><input type="number" id="t-hvs" step="0.0001" oninput="onInput()"></div>
@@ -2964,9 +2983,10 @@ function flushAutoSave(){
 async function autoSave(){
   clearTimeout(autoTimer);
   _autoPending=false;
-  _lastSavedSnapshot=JSON.stringify(allData);
   const m=curMonth(),data={};
-  document.querySelectorAll('input[type=number]').forEach(el=>{if(el.value!=='')data[el.id]=parseFloat(el.value);});
+  if(!isCreatedMonth(m))return; // иначе в будущем месяце появится мусор из одних тарифов
+  _lastSavedSnapshot=JSON.stringify(allData);
+  document.querySelectorAll('input[type=number]').forEach(el=>{if(el.value!==''&&!el.id.startsWith('rtf-'))data[el.id]=parseFloat(el.value);});
   // Поля собраны с экрана, а служебные флаги (_paid, _accepted, _receiptsAccepted...) на экране не живут
   Object.keys(allData[m]||{}).forEach(k=>{if(k.charAt(0)==='_')data[k]=allData[m][k];});
   allData[m]=data;
@@ -3136,10 +3156,10 @@ function openPrestigePopup(){
   overlay.innerHTML='<div class="modal" style="text-align:left;max-width:300px">'+
     '<p style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:12px">🏆 Престиж</p>'+
     rows+
-    '<div class="modal-btns" style="margin-top:16px"><button class="btn btn-ghost" id="app-confirm-no" style="width:100%">Закрыть</button></div>'+
+    '<div class="modal-btns" style="margin-top:16px"><button class="btn btn-ghost" id="app-confirm-close" style="width:100%">Закрыть</button></div>'+
   '</div>';
   document.body.appendChild(overlay);
-  document.getElementById('app-confirm-no').onclick=()=>overlay.remove();
+  document.getElementById('app-confirm-close').onclick=()=>overlay.remove();
 }
 
 function getStreakMonths(){
@@ -3986,6 +4006,52 @@ function renderVersionList(){
   if(!versions.length){list.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px">Нет сохранённых версий</div>';return;}
   list.innerHTML=versions.map((v,i)=>{const d=new Date(v.t),label=d.toLocaleDateString('ru-RU')+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});return`<div class="version-item"><span class="version-label">Версия ${versions.length-i}</span><span class="version-time">${label}</span><button class="btn btn-ghost btn-sm" onclick="restoreVersion(${i})">Откатить</button></div>`;}).join('');
 }
+let _archiveList=[];
+function archiveLabel(a){
+  const d=new Date(a.t);
+  return isNaN(d)?a.id:d.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'});
+}
+async function loadArchives(){
+  const el=document.getElementById('archive-list');if(!el)return;
+  if(!cloudReady||!db){el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px">Нет связи с облаком. Попробуйте позже</div>';return;}
+  el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px">Загружаем...</div>';
+  try{
+    const snap=await Promise.race([db.collection('karchives').get(),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_TIMEOUT))]);
+    if(snap.metadata&&snap.metadata.fromCache)throw new Error('cache only');
+    _archiveList=snap.docs.map(x=>({id:x.id,...x.data()}))
+      .filter(a=>a.d&&typeof a.d==='object'&&!Array.isArray(a.d)&&countMonths(a.d)>0)
+      .sort((a,b)=>String(b.t).localeCompare(String(a.t)));
+    el.innerHTML=_archiveList.length?_archiveList.map((a,i)=>'<div class="version-item"><span class="version-label">'+countMonths(a.d)+' мес.</span><span class="version-time">'+archiveLabel(a)+'</span><button class="btn btn-ghost btn-sm" onclick="restoreArchive('+i+')">Восстановить</button></div>').join(''):'<div style="color:var(--muted);font-size:12px;padding:8px">Архивов нет</div>';
+  }catch(e){
+    appError(e,'loadArchives');
+    el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:8px">Не удалось загрузить архивы. Проверьте связь</div>';
+  }
+}
+function restoreArchive(i){
+  const a=_archiveList[i];if(!a)return;
+  showConfirm(
+    'Восстановить архив от '+archiveLabel(a)+'?<br><br>В архиве месяцев: '+countMonths(a.d)+', сейчас: '+countMonths(allData)+'. Всё, что внесено после этой даты, будет заменено. Текущие данные останутся в истории версий.',
+    async()=>{
+      try{
+        keepLocalCopy(allData);
+        allData=JSON.parse(JSON.stringify(a.d));
+        // Архив мог быть снят сразу после оплаты: без следующего месяца вводить показания было бы негде
+        const months=Object.keys(allData).filter(k=>/^[0-9]{4}-[0-9]{2}$/.test(k)).sort();
+        let last=months[months.length-1];
+        if(allData[last]._paid){createNextMonth(last);last=nextCalendarMonthKey(last);}
+        ensureMonthExists(last);
+        curIdx=Math.max(0,MK.indexOf(last));
+        const saved=await fbSave();
+        refreshAfterSync();
+        renderVersionList();
+        showFabToast(saved?'Архив восстановлен':'Архив восстановлен на устройстве, в облако отправим при связи');
+      }catch(e){
+        appError(e,'restoreArchive');
+        showFabToast('Ошибка восстановления архива');
+      }
+    },null);
+}
+
 async function restoreVersion(i){
   showConfirm('Откатить данные к этой версии?',async()=>{
     let parsed;
@@ -4476,6 +4542,14 @@ function fabLoading(on){
   if(window.ResizeObserver)new ResizeObserver(set).observe(h);
   else window.addEventListener('resize',set);
 })();
+(function syncFloatHeight(){
+  const b=document.getElementById('float-bar');
+  if(!b)return;
+  const set=()=>document.documentElement.style.setProperty('--float-h',b.offsetHeight+'px');
+  set();
+  if(window.ResizeObserver)new ResizeObserver(set).observe(b);
+  else window.addEventListener('resize',set);
+})();
 window.addEventListener('scroll',()=>{
   const t=document.getElementById('main-tabs');
   if(t)t.classList.toggle('scrolled',window.scrollY>4);
@@ -4851,7 +4925,25 @@ function showBtnToast(btn, msg){
   setTimeout(()=>f.remove(),1800);
 }
 
+// Оплаченный месяц уже посчитан, а не созданный ещё не начат: в обоих тарифы только для чтения
+function updateTariffLock(){
+  const m=curMonth();
+  const paid=!!(allData[m]&&allData[m]._paid);
+  const notStarted=!isCreatedMonth(m)||!isChainValid(m);
+  const locked=paid||notStarted;
+  [...TARIFF_IDS,'v-vodo'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(el){el.readOnly=locked;el.classList.toggle('meter-locked',locked);}
+  });
+  const note=document.getElementById('tariff-lock-note');
+  if(note){
+    note.style.display=locked?'block':'none';
+    note.textContent=paid?'Месяц оплачен, тарифы зафиксированы. Чтобы исправить, сначала отмените оплату.':'Этот месяц ещё не начат. Тарифы меняются в текущем месяце и переходят в следующий после оплаты.';
+  }
+}
+
 function updateMonthBarState(){
+  updateTariffLock();
   // Блокируем кнопки если месяц не создан (в любом режиме) или DEV-призрак
   if(!isCreatedMonth(curMonth())||isGhostMonth()){
     const acceptBtn=document.getElementById('accept-btn');
@@ -5772,6 +5864,11 @@ function _buildSettingsData(content){
       <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px">
         <label>История версий</label>
         <div class="version-list" id="version-list"></div>
+      </div>
+      <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <label>Месячные архивы</label>
+        <div class="version-list" id="archive-list"></div>
+        <button class="btn btn-ghost btn-sm" style="width:100%" onclick="loadArchives()">☁ Показать архивы</button>
       </div>
       <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px">
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--label);margin-bottom:4px">🛡 Состояние системы</div>
