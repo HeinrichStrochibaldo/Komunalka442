@@ -1899,6 +1899,11 @@ let _fbRun=Promise.resolve(false);
 function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){appError(e,'lsSet:'+k);}}
 function lsDel(k){try{localStorage.removeItem(k);}catch(e){}}
+// Сегодняшняя дата по часам устройства. toISOString даёт UTC: с 00:00 до 03:00 по Москве это ещё вчера
+function localDate(d){
+  d=d||new Date();
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
 function stableStr(v){
   if(v===null||v===undefined||typeof v!=='object')return JSON.stringify(v===undefined?null:v);
   if(Array.isArray(v))return '['+v.map(stableStr).join(',')+']';
@@ -2282,7 +2287,7 @@ function handlePaid(){
   if(ghostGuard())return;
   // Открываем кастомный календарь
   const today = new Date();
-  _dpSelected = today.toISOString().slice(0,10);
+  _dpSelected = localDate(today);
   _dpYear = today.getFullYear();
   _dpMonth = today.getMonth();
   renderDatepickCal();
@@ -2301,7 +2306,7 @@ function renderDatepickCal(){
   const firstDay = new Date(year, month, 1).getDay();
   const startOffset = (firstDay === 0 ? 6 : firstDay - 1); // пн=0
   const daysInMonth = new Date(year, month+1, 0).getDate();
-  const todayStr = now.toISOString().slice(0,10);
+  const todayStr = localDate(now);
 
   // Навигация
   const prevMonth = month === 0 ? {y:year-1,m:11} : {y:year,m:month-1};
@@ -2358,7 +2363,7 @@ function renderDatepickCal(){
 }
 
 function confirmPaid(){
-  const dateVal = _dpSelected || new Date().toISOString().slice(0,10);
+  const dateVal = _dpSelected || localDate();
   const m=curMonth();
   if(!allData[m])allData[m]={};
   allData[m]._paid=true;
@@ -2814,6 +2819,7 @@ function hasFpDraft(){
   return fpDraft&&Object.keys(fpDraft).length>0;
 }
 function guardMonthSwitch(action){
+  flushAutoSave(); // до смены месяца: autoSave читает поля с экрана
   if(!hasFpDraft()){action();return;}
   showConfirm(
     'Вы вводили показания. Перейти к другому месяцу? Введённые данные будут потеряны.',
@@ -2950,14 +2956,19 @@ function receiptFieldLeave(){
   if(_receiptHoldTimer){clearTimeout(_receiptHoldTimer);_receiptHoldTimer=null;}
 }
 
+// Отложенное сохранение нельзя терять: выполняем его сразу, пока на экране тот же месяц
+function flushAutoSave(){
+  if(_autoPending)autoSave();
+}
+
 async function autoSave(){
+  clearTimeout(autoTimer);
   _autoPending=false;
   _lastSavedSnapshot=JSON.stringify(allData);
   const m=curMonth(),data={};
   document.querySelectorAll('input[type=number]').forEach(el=>{if(el.value!=='')data[el.id]=parseFloat(el.value);});
-  if(allData[m]&&allData[m]._paid){data._paid=true;if(allData[m]._paidDate)data._paidDate=allData[m]._paidDate;}
-  if(allData[m]&&allData[m]._achs)data._achs=allData[m]._achs;
-  if(allData[m]&&allData[m]._accepted)data._accepted=true;
+  // Поля собраны с экрана, а служебные флаги (_paid, _accepted, _receiptsAccepted...) на экране не живут
+  Object.keys(allData[m]||{}).forEach(k=>{if(k.charAt(0)==='_')data[k]=allData[m][k];});
   allData[m]=data;
   const saved=await fbSave();
   const lbl=document.getElementById('autosave-lbl');
@@ -3089,7 +3100,7 @@ function checkPrestige(year){
   const data=getPrestigeData();
   if(data[year]&&data[year].complete)return; // уже начислен — идемпотентно
   if(!isYearComplete(year))return;
-  data[year]={complete:true,completedAt:new Date().toISOString().slice(0,10)};
+  data[year]={complete:true,completedAt:localDate()};
   savePrestigeData(data);
   showPrestigeToast(year);
   updatePrestigeBadge();
@@ -3328,7 +3339,7 @@ function goBack(){
 }
 
 /* ============================================================ COPY / SHARE / QR ============================================================ */
-function exportJSON(){unlockAch('export1');const blob=new Blob([JSON.stringify(allData,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='kommunalka_'+new Date().toISOString().slice(0,10)+'.json';a.click();}
+function exportJSON(){unlockAch('export1');const blob=new Blob([JSON.stringify(allData,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='kommunalka_'+localDate()+'.json';a.click();}
 function triggerImport(){document.getElementById('import-file').click();}
 // Проверка импортируемых данных ДО применения — не трогает allData/MK,
 // работает только с распарсенным объектом, чтобы не менять состояние
@@ -3367,14 +3378,21 @@ function importJSON(e){
       showFabToast('Ошибка импорта: неверный формат');
       return;
     }
+    const importMonths=Object.keys(parsed).filter(k=>/^[0-9]{4}-[0-9]{2}$/.test(k));
+    if(!importMonths.length||importMonths.some(k=>!parsed[k]||typeof parsed[k]!=='object'||Array.isArray(parsed[k]))){
+      appError(new Error('no months'),'importJSON:structure');
+      showFabToast('Ошибка импорта: в файле нет данных по месяцам');
+      return;
+    }
     const flagged=checkImportSanity(parsed);
     const warnText=flagged.length>0
       ?'<br><br>⚠ <b>Похоже, в данных ошибка:</b><br>'+flagged.join('<br>')
       :'';
     showConfirm(
-      'Импортировать? Текущие данные будут перезаписаны.'+warnText,
+      'Импортировать? В файле месяцев: '+importMonths.length+', сейчас: '+countMonths(allData)+'. Текущие данные будут заменены, их копия останется в истории версий.'+warnText,
       async()=>{
         try{
+          keepLocalCopy(allData);
           allData=parsed;
           await fbSave();
           loadMonth();
@@ -3585,7 +3603,7 @@ function getCycleQuarters(year){
   ];
 }
 function getRecordsInRange(monthList){
-  const filled=monthList.filter(m=>allData[m]&&cfd(allData[m]).grand>0);
+  const filled=monthList.filter(m=>allData[m]&&allData[m]._paid&&cfd(allData[m]).grand>0);
   if(filled.length<2)return null;
   let maxM=null,minM=null,maxV=0,minV=Infinity;
   filled.forEach(m=>{const v=cfd(allData[m]).grand;if(v>maxV){maxV=v;maxM=m;}if(v<minV){minV=v;minM=m;}});
@@ -3644,19 +3662,19 @@ function renderYear(){
     cycleMonths.forEach(ensureMonthExists);
     let total=0;
     const qHtml=qs.map(q=>{
-      const s=q.m.reduce((a,m)=>a+(allData[m]?cfd(allData[m]).grand:0),0);
+      const s=q.m.reduce((a,m)=>a+(allData[m]&&allData[m]._paid?cfd(allData[m]).grand:0),0);
       total+=s;
       return '<div class="qcard"><div class="qcard-lbl">'+q.l+'</div><div class="qcard-val">'+(s>0?fmt(s):'—')+'</div></div>';
     }).join('')+'<div class="qcard total"><div class="qcard-lbl">💰 Итого</div><div class="qcard-val">'+(total>0?fmt(total):'—')+'</div></div>';
     qEl.innerHTML=qHtml;
-    const filledInCycle=cycleMonths.filter(m=>allData[m]&&cfd(allData[m]).grand>0);
+    const filledInCycle=cycleMonths.filter(m=>allData[m]&&allData[m]._paid&&cfd(allData[m]).grand>0);
     if(!filledInCycle.length){
-      statsEl.innerHTML='<div class="qcard" style="grid-column:1/-1"><div class="qcard-lbl">📅 Нет данных</div><div class="qcard-val" style="font-size:14px">Заполните первый месяц цикла</div></div>';
+      statsEl.innerHTML='<div class="qcard" style="grid-column:1/-1"><div class="qcard-lbl">📅 Нет данных</div><div class="qcard-val" style="font-size:14px">Оплатите первый месяц цикла</div></div>';
       return;
     }
     const avg=total/filledInCycle.length;
     let html=
-      '<div class="qcard total"><div class="qcard-lbl">💰 Сумма за цикл</div><div class="qcard-val">'+fmt(total)+'</div></div>'+
+      '<div class="qcard total"><div class="qcard-lbl">💰 Оплачено за цикл</div><div class="qcard-val">'+fmt(total)+'</div></div>'+
       '<div class="qcard"><div class="qcard-lbl">📊 Средний платёж</div><div class="qcard-val">'+fmt(avg)+'</div></div>';
     const r=getRecordsInRange(cycleMonths);
     if(r){
@@ -3667,18 +3685,18 @@ function renderYear(){
     statsEl.innerHTML=html;
   } else {
     qEl.innerHTML='';
-    const allFilled=MK.filter(m=>allData[m]&&cfd(allData[m]).grand>0);
-    if(!allFilled.length){
-      statsEl.innerHTML='<div class="qcard" style="grid-column:1/-1"><div class="qcard-lbl">📅 Нет данных</div><div class="qcard-val" style="font-size:14px">Заполните первый месяц</div></div>';
+    const paidMonths=MK.filter(m=>allData[m]&&allData[m]._paid&&cfd(allData[m]).grand>0);
+    if(!paidMonths.length){
+      statsEl.innerHTML='<div class="qcard" style="grid-column:1/-1"><div class="qcard-lbl">📅 Нет данных</div><div class="qcard-val" style="font-size:14px">Оплатите первый месяц</div></div>';
       return;
     }
-    const total=allFilled.reduce((a,m)=>a+cfd(allData[m]).grand,0);
-    const avg=total/allFilled.length;
+    const total=paidMonths.reduce((a,m)=>a+cfd(allData[m]).grand,0);
+    const avg=total/paidMonths.length;
     const r=getRecords();
     let html=
       '<div class="qcard total"><div class="qcard-lbl">💰 Всего оплачено</div><div class="qcard-val">'+fmt(total)+'</div></div>'+
       '<div class="qcard"><div class="qcard-lbl">📊 Средний месяц</div><div class="qcard-val">'+fmt(avg)+'</div></div>'+
-      '<div class="qcard"><div class="qcard-lbl">📅 Месяцев данных</div><div class="qcard-val">'+allFilled.length+'</div></div>';
+      '<div class="qcard"><div class="qcard-lbl">📅 Месяцев данных</div><div class="qcard-val">'+paidMonths.length+'</div></div>';
     if(r){
       html+=
         '<div class="qcard"><div class="qcard-lbl">💸 Рекорд (дорого)</div><div style="font-size:11px;color:var(--muted);margin-bottom:3px">'+(MONTHS[r.maxM]||r.maxM)+'</div><div class="qcard-val">'+fmt(r.maxV)+'</div></div>'+
@@ -3741,7 +3759,7 @@ function processAchQueue(){
 function unlockAch(id){
   const ids=getAchs();if(ids.includes(id))return;
   const data=getAchsData();
-  const today=new Date().toISOString().slice(0,10);
+  const today=localDate();
   data.push({id,date:today});
   localStorage.setItem('kachs',JSON.stringify(data));
   if(!allData._achs)allData._achs=[];
@@ -4526,7 +4544,7 @@ function checkSumSanity(grand,excludeMonth){
 }
 
 function getRecords(){
-  const months=MK.filter(m=>allData[m]&&Object.keys(allData[m]).filter(k=>!k.startsWith('_')).length>3);
+  const months=MK.filter(m=>allData[m]&&allData[m]._paid&&Object.keys(allData[m]).filter(k=>!k.startsWith('_')).length>3);
   if(months.length<2)return null;
   let maxM=null,minM=null,maxV=0,minV=Infinity;
   months.forEach(m=>{
@@ -4563,7 +4581,7 @@ function addXP(pts, reason, monthKey){
   localStorage.setItem('kxp',xpTotal);
   // Сохраняем в лог (максимум 50 записей)
   const log=getXPLog();
-  log.unshift({pts,reason,date:new Date().toISOString().slice(0,10),total:xpTotal});
+  log.unshift({pts,reason,date:localDate(),total:xpTotal});
   if(log.length>50)log.pop();
   localStorage.setItem('kxp_log',JSON.stringify(log));
   updateXPDisplay();
@@ -4748,6 +4766,12 @@ let receiptsAccepted=false;
 const METER_INPUT_IDS=[...PREV_METER_IDS,...CUR_METER_IDS]; // обратная совместимость
 let metersAccepted=false;
 
+const RECEIPT_IDS=RECEIPT_KEYS.map(k=>'v-'+k);
+function allFilled(ids,get){return ids.every(id=>{const v=get(id);return v!==undefined&&v!==null&&v!=='';});}
+function domValue(id){const el=document.getElementById(id);return el?el.value:'';}
+// Вводить больше нечего: показания зафиксированы и квитанция заполнена
+function monthEntryDone(){return metersAccepted&&allFilled(RECEIPT_IDS,domValue);}
+
 function confirmAccept(){
   if(ghostGuard())return;
   metersAccepted=true;
@@ -4777,6 +4801,7 @@ function confirmReceipts(){
     if(el){el.classList.add('meter-locked');}
   });
   haptic([50,30,80,30,120]);
+  updateMonthBarState();
   autoSave();
   logEvent('meters','Внесена квитанция');
 }
@@ -4909,9 +4934,9 @@ function updateMonthBarState(){
       fabBtn.style.opacity='0.55';
       fabBtn.title='Месяц уже оплачен';
       fabBtn.classList.remove('pulse');
-    } else if(accepted){
+    } else if(monthEntryDone()){
       fabBtn.style.opacity='0.55';
-      fabBtn.title='Показания зафиксированы';
+      fabBtn.title='Показания и квитанция внесены';
       fabBtn.classList.remove('pulse');
     } else {
       fabBtn.style.opacity='';
@@ -4967,6 +4992,7 @@ function receiptsRedoUnlock(){
     const el=document.getElementById('v-'+k);
     if(el){el.classList.remove('meter-locked');}
   });
+  updateMonthBarState();
   autoSave();
   showFabToast('Разблокировано — нажми на поле для повторного ввода');
 }
@@ -4981,6 +5007,7 @@ function receiptsRedoConfirm(){
       if(el){el.value='';el.classList.remove('meter-locked');}
     });
     onInput();
+    updateMonthBarState();
     autoSave();
     showFabToast('Данные квитанции сброшены');
   });
@@ -5274,7 +5301,7 @@ function popSection(){
         const k=id.slice(2),newVal=gv(id);
         if(newVal!==tarSnapshot[k]){
           if(!hist[k])hist[k]=[];
-          hist[k].push({value:newVal,date:new Date().toISOString().slice(0,10)});
+          hist[k].push({value:newVal,date:localDate()});
           changed=true;
         }
       });
@@ -5849,7 +5876,8 @@ function updateOnlineStatus(){
 }
 window.addEventListener('online',()=>{updateOnlineStatus();syncCloud();});
 window.addEventListener('offline',updateOnlineStatus);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncCloud();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushAutoSave();else syncCloud();});
+window.addEventListener('pagehide',flushAutoSave);
 setInterval(syncCloud,SYNC_RETRY_MS);
 
 /* П52: автопредложение тарифов */
@@ -6112,9 +6140,9 @@ function openFabPopup(){
     showBtnToast(document.getElementById('fab'),'Месяц уже оплачен');
     return;
   }
-  if(typeof metersAccepted!=='undefined'&&metersAccepted){
+  if(monthEntryDone()){
     haptic([10,10,10,10,10]);
-    showBtnToast(document.getElementById('fab'),'Показания зафиксированы');
+    showBtnToast(document.getElementById('fab'),'Показания и квитанция внесены');
     return;
   }
   const pop=document.getElementById('fab-popup');
@@ -6247,8 +6275,15 @@ function fpGetFieldAverage(field){
 }
 
 function fpOpenBlock(blockId,startKey){
-  fpBlock=FAB_BLOCKS.find(b=>b.id===blockId);
-  if(!fpBlock)return;
+  const block=FAB_BLOCKS.find(b=>b.id===blockId);
+  if(!block)return;
+  const isMeter=block.fields[0].kind==='meter';
+  if(isMeter?metersAccepted:receiptsAccepted){
+    haptic([10,10,10,10,10]);
+    showFabToast(isMeter?'Показания зафиксированы. Чтобы изменить, нажмите «Заново»':'Квитанция зафиксирована. Чтобы изменить, нажмите на её поле');
+    return;
+  }
+  fpBlock=block;
   fpFieldIdx=Math.max(0,fpBlock.fields.findIndex(f=>f.key===startKey));
   fpDraftVal=getFieldDraftVal(fpBlock.fields[fpFieldIdx]);
   fpMorphTo(fpRenderField);
@@ -6486,6 +6521,7 @@ function fpApply(){
     if(f.kind==='meter')meterTouched=true;
     else receiptTouched=true;
   });
+  const applyM=curMonth();
   onInput();
   closeFabPopup();
   clearFpDraft();
@@ -6493,13 +6529,27 @@ function fpApply(){
   // Счётчики и квитанции фиксируются НЕЗАВИСИМО друг от друга — у каждой
   // свой флаг (_accepted / _receiptsAccepted), как и договаривались в
   // "подтверждаем и фиксируем только то, что заполнено в данный момент".
+  // Блок фиксируется, только когда заполнен целиком: иначе остаток нельзя было бы внести.
   setTimeout(()=>{
-    if(meterTouched)confirmAccept();
-    if(receiptTouched)confirmReceipts();
+    // За эти 300 мс могли сменить месяц: значения уже сохранены в applyM, флаги ставим там же
+    if(curMonth()!==applyM){
+      const d=allData[applyM];
+      if(d){
+        if(meterTouched&&allFilled(CUR_METER_IDS,id=>d[id]))d._accepted=true;
+        if(receiptTouched&&allFilled(RECEIPT_IDS,id=>d[id]))d._receiptsAccepted=true;
+        fbSave();
+      }
+      return;
+    }
+    const metersDone=meterTouched&&allFilled(CUR_METER_IDS,domValue);
+    const receiptsDone=receiptTouched&&allFilled(RECEIPT_IDS,domValue);
+    if(metersDone)confirmAccept();
+    if(receiptsDone)confirmReceipts();
     if(meterTouched||receiptTouched){
       autoSave().then(()=>{
         fabSaved();
-        showFabToast(meterTouched?'Показания зафиксированы':'Квитанция зафиксирована');
+        render(); // до этого момента карточка месяца видела данные без этой правки
+        showFabToast(metersDone?'Показания зафиксированы':receiptsDone?'Квитанция зафиксирована':'Сохранено. Остальное можно внести позже');
       });
     } else {
       autoSave().then(()=>{
