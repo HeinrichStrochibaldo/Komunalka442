@@ -4359,8 +4359,9 @@ function buildSheetMonth(){
   let lifeTotal=0,lifeVg=0,lifeVh=0,lifeT1=0,lifeT2=0,paidCount=0;
   allMonths.forEach(mk=>{
     const dd=allData[mk];
+    if(!dd._paid)return; // архив итожит только закрытые месяцы: текущий ещё не оплачен
+    paidCount++;
     lifeTotal+=cfd(dd).grand;
-    if(dd._paid)paidCount++;
     lifeVg+=Math.max(0,(dd['cur-gvs']||0)-(dd['prev-gvs']||0));
     lifeVh+=Math.max(0,(dd['cur-hvs']||0)-(dd['prev-hvs']||0));
     lifeT1+=Math.max(0,(dd['cur-t1']||0)-(dd['prev-t1']||0));
@@ -4926,6 +4927,14 @@ function showBtnToast(btn, msg){
 }
 
 // Оплаченный месяц уже посчитан, а не созданный ещё не начат: в обоих тарифы только для чтения
+// «с сентября 2026»: названия месяцев в MONTHS — в именительном падеже
+const MONTH_NAMES_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+function monthGen(key){const [y,m]=String(key).split('-').map(Number);return m?MONTH_NAMES_GEN[m-1]+' '+y:String(key);}
+// Последний месяц до m, в котором записаны тарифы
+function lastTariffMonth(m){
+  for(let i=MK.indexOf(m)-1;i>=0;i--){const d=allData[MK[i]];if(d&&TARIFF_IDS.some(id=>d[id]!==undefined))return MK[i];}
+  return null;
+}
 function updateTariffLock(){
   const m=curMonth();
   const paid=!!(allData[m]&&allData[m]._paid);
@@ -4935,10 +4944,16 @@ function updateTariffLock(){
     const el=document.getElementById(id);
     if(el){el.readOnly=locked;el.classList.toggle('meter-locked',locked);}
   });
+  // Только подсказка в поле: значение пустое, поэтому в суммы месяца эти тарифы не попадают
+  const src=notStarted&&!paid?lastTariffMonth(m):null;
+  TARIFF_IDS.forEach(id=>{
+    const el=document.getElementById(id);
+    if(el)el.placeholder=src&&el.value===''&&allData[src][id]!==undefined?String(allData[src][id]):'';
+  });
   const note=document.getElementById('tariff-lock-note');
   if(note){
     note.style.display=locked?'block':'none';
-    note.textContent=paid?'Месяц оплачен, тарифы зафиксированы. Чтобы исправить, сначала отмените оплату.':'Этот месяц ещё не начат. Тарифы меняются в текущем месяце и переходят в следующий после оплаты.';
+    note.textContent=paid?'Месяц оплачен, тарифы зафиксированы. Чтобы исправить, сначала отмените оплату.':'Этот месяц ещё не начат. Серым показаны тарифы из '+(src?monthGen(src):'прошлого месяца')+': они перейдут сюда после оплаты. Менять тарифы можно в текущем месяце.';
   }
 }
 
@@ -5387,22 +5402,12 @@ function popSection(){
   if(leaving==='tariffs'){
     // Бывший closeTariffsOverlay() — фиксируем изменения ставок в историю
     if(tarSnapshot){
-      const hist=getTariffHistory();
-      let changed=false;
+      const changes=[];
       TARIFF_IDS.forEach(id=>{
         const k=id.slice(2),newVal=gv(id);
-        if(newVal!==tarSnapshot[k]){
-          if(!hist[k])hist[k]=[];
-          hist[k].push({value:newVal,date:localDate()});
-          changed=true;
-        }
+        if(newVal!==tarSnapshot[k])changes.push({id,k,oldVal:tarSnapshot[k],newVal});
       });
-      if(changed){
-        saveTariffHistory(hist);
-        unlockAch('tariff_update');
-        sessionTouched.tariffs=true;checkHouseMaster();
-        if(Object.values(hist).some(h=>h.length>=5))unlockAch('chronicler');
-      }
+      if(changes.length)setTimeout(()=>askTariffStart(changes),350); // после закрытия экрана тарифов
     }
     tarSnapshot=null;
   }
@@ -5516,6 +5521,52 @@ function renderSectionScreen(name){
 /* Ветка В.2 — история ставок. Снимок при открытии, сравнение при закрытии:
    запись добавляется только в историю РЕАЛЬНО изменившихся ставок, не на
    каждое нажатие клавиши. Базовая точка — май 2026 (см. seedTariffHistoryBase). */
+// Поставщики меняют тарифы с 1-го числа, поэтому начало действия выбирается месяцем.
+// Новый тариф записывается в этот месяц и во все созданные после него, включая оплаченные.
+function askTariffStart(changes){
+  const cur=curMonth();
+  const months=MK.filter(mk=>mk<=cur&&isCreatedMonth(mk)).reverse();
+  if(!months.length){applyTariffChanges(changes,cur);return;}
+  const fmtV=v=>String(v).replace('.',',');
+  const list=changes.slice(0,6).map(c=>(TARIFF_LABELS[c.k]||c.k)+': '+fmtV(c.oldVal)+' → <b>'+fmtV(c.newVal)+'</b>').join('<br>')+(changes.length>6?'<br>и ещё '+(changes.length-6):'');
+  const opts=months.map(mk=>'<option value="'+mk+'"'+(mk===cur?' selected':'')+'>'+MONTHS[mk]+(allData[mk]._paid?' (оплачен)':'')+'</option>').join('');
+  const existing=document.getElementById('tariff-start');if(existing)existing.remove();
+  const overlay=document.createElement('div');
+  overlay.id='tariff-start';
+  overlay.className='overlay open';
+  overlay.innerHTML='<div class="modal" style="text-align:left;max-width:320px">'+
+    '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:8px">С какого месяца действуют?</div>'+
+    '<div style="font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:12px">'+list+'</div>'+
+    '<select id="tariff-start-month" style="width:100%;font-size:16px;padding:8px;margin-bottom:8px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text)">'+opts+'</select>'+
+    '<div id="tariff-start-note" style="font-size:12px;color:var(--muted);line-height:1.4;min-height:34px;margin-bottom:12px"></div>'+
+    '<div class="modal-btns"><button class="btn" id="tariff-start-ok" style="width:100%">Применить</button></div>'+
+  '</div>';
+  document.body.appendChild(overlay);
+  const sel=document.getElementById('tariff-start-month'),note=document.getElementById('tariff-start-note');
+  const describe=()=>{
+    const affected=MK.filter(mk=>mk>=sel.value&&isCreatedMonth(mk));
+    const paid=affected.filter(mk=>allData[mk]._paid).length;
+    note.textContent='Изменится месяцев: '+affected.length+(paid?', из них оплаченных: '+paid+'. Их суммы будут пересчитаны.':'.');
+  };
+  sel.onchange=describe;describe();
+  document.getElementById('tariff-start-ok').onclick=()=>{const from=sel.value;overlay.remove();applyTariffChanges(changes,from);};
+}
+function applyTariffChanges(changes,from){
+  flushAutoSave(); // текущий месяц сначала сохраняется с экрана, потом правим остальные
+  const affected=MK.filter(mk=>mk>=from&&isCreatedMonth(mk));
+  affected.forEach(mk=>changes.forEach(c=>{allData[mk][c.id]=c.newVal;}));
+  const hist=getTariffHistory();
+  changes.forEach(c=>{if(!hist[c.k])hist[c.k]=[];hist[c.k].push({value:c.newVal,date:localDate(),from});});
+  saveTariffHistory(hist);
+  unlockAch('tariff_update');
+  sessionTouched.tariffs=true;checkHouseMaster();
+  if(Object.values(hist).some(h=>h.length>=5))unlockAch('chronicler');
+  fbSave();
+  render();
+  const paid=affected.filter(mk=>allData[mk]._paid).length;
+  showFabToast('Тарифы применены с '+monthGen(from)+': месяцев '+affected.length+(paid?', оплаченных '+paid:''));
+}
+
 function getTariffHistory(){
   try{return JSON.parse(localStorage.getItem('ktarhist')||'{}');}catch(e){return{};}
 }
@@ -5553,7 +5604,7 @@ function renderTariffHistoryHints(){
       const lines=h.map((e,i)=>({...e,origIdx:i})).reverse().map(e=>{
         const ds=new Date(e.date).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
         return '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">'+
-          '<span>'+ds+': '+e.value+'</span>'+
+          '<span>'+ds+': '+e.value+(e.from?' (с '+monthGen(e.from)+')':'')+'</span>'+
           '<span onclick="event.stopPropagation();deleteTariffHistEntry(\''+k+'\','+e.origIdx+')" style="color:var(--red);cursor:pointer;padding:0 4px">✕</span>'+
         '</div>';
       });
@@ -5561,7 +5612,7 @@ function renderTariffHistoryHints(){
     } else {
       const last=h[h.length-1],prev=h[h.length-2];
       const ds=new Date(last.date).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
-      el.textContent='посл. изм.: '+ds+' (было '+prev.value+') · история ▾';
+      el.textContent='посл. изм.: '+ds+(last.from?', действует с '+monthGen(last.from):'')+' (было '+prev.value+') · история ▾';
     }
   });
 }
