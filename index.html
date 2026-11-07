@@ -1782,11 +1782,30 @@ function logError(context,e,notify){
     log.unshift({t:new Date().toISOString(),c:String(context),m:msg.slice(0,300)});
     localStorage.setItem('kerrlog',JSON.stringify(log.slice(0,30)));
   }catch(e2){console.error('[журнал ошибок недоступен]',e2);}
+  pushErrLog();
   try{if(settings.devMode)_dbg('❌ ['+context+'] '+msg);}catch(e3){/* настройки ещё не объявлены: ранний старт */}
   if(notify&&Date.now()-_lastErrToast>15000){
     _lastErrToast=Date.now();
     try{showFabToast(notify);}catch(e4){console.error(e4);}
   }
+}
+// Журнал уходит и в облако (kommunalka/errors), отдельно от данных месяцев:
+// так его можно прочитать без телефона. Отправка с задержкой, чтобы пачка ошибок
+// ушла одной записью. Сбои самой отправки в журнал не пишутся, иначе без сети
+// получился бы бесконечный цикл. Неотправленное уйдёт при следующем запуске.
+var _errPushTimer=null;
+function pushErrLog(){
+  clearTimeout(_errPushTimer);
+  _errPushTimer=setTimeout(function(){
+    try{
+      if(!db)return;
+      var raw=localStorage.getItem('kerrlog')||'[]';
+      if(raw===localStorage.getItem('kerrsent'))return;
+      db.collection('kommunalka').doc('errors').set({log:JSON.parse(raw),t:new Date().toISOString(),ua:navigator.userAgent.slice(0,160)})
+        .then(function(){try{localStorage.setItem('kerrsent',raw);}catch(e){console.error(e);}})
+        .catch(function(e){console.error('[журнал ошибок не отправлен]',e);});
+    }catch(e){console.error('[журнал ошибок не отправлен]',e);}
+  },3000);
 }
 // Шум браузера, а не ошибки приложения
 function isNoiseError(msg){return /ResizeObserver loop|^Script error\.?$/.test(String(msg||''));}
@@ -1985,6 +2004,7 @@ function ensureDoc(){
         }
         db = firebase.firestore();
         DOC = db.collection('kommunalka').doc('data');
+        pushErrLog(); // то, что не ушло в прошлый раз
       } else {
         _dbg('<span style="color:#fbbf24">Firebase SDK not loaded, using localStorage</span>');
       }
@@ -5855,7 +5875,7 @@ async function runHealthCheck(){
   const escH=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const errHtml=errLog.length
     ?errLog.slice(0,10).map(x=>'<div style="margin-bottom:6px"><b>'+escH(new Date(x.t).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))+'</b> · '+escH(x.c)+'<br>'+escH(x.m)+'</div>').join('')+
-      '<button class="btn btn-ghost btn-sm" style="width:100%;margin-top:4px" onclick="event.stopPropagation();lsDel(\'kerrlog\');runHealthCheck()">Очистить журнал</button>'
+      '<button class="btn btn-ghost btn-sm" style="width:100%;margin-top:4px" onclick="event.stopPropagation();lsDel(\'kerrlog\');pushErrLog();runHealthCheck()">Очистить журнал</button>'
     :'Журнал пуст: ошибок на этом устройстве не было.';
   details['🐞']={ok:errHtml,warn:errHtml};
   el.innerHTML=`
