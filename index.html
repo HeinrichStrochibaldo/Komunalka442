@@ -400,6 +400,10 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
 .hero-entity .he-title { font-size: 13px; color: var(--text); }
 .hero-entity .he-sub { font-size: 11px; color: var(--muted); }
 .hero-entity .he-badge { font-size: 12px; flex-shrink: 0; }
+/* Поверки: развёрнутые детали занимают отдельную строку, не сжимая заголовок. */
+.hero-entity.expanded[data-entity="verify"] { display: grid; grid-template-columns: 22px minmax(0,1fr) auto; align-items: center; }
+.hero-entity.expanded[data-entity="verify"] .hero-entity-detail { grid-column: 1 / -1; min-width: 0; }
+.hero-entity.expanded[data-entity="verify"] .hed-meta { overflow-wrap: anywhere; }
 .hero-entity-detail {
   display: none; padding: 10px 0 0; margin-top: 10px;
   border-top: 1px solid var(--border); font-size: 12px; color: var(--text);
@@ -737,6 +741,8 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
 .set-row:last-child { border-bottom: none; }
 .set-row label { font-size: 13px; color: var(--text); flex-shrink: 0; }
 .set-row input[type=text] { width: 160px; }
+/* Полная ширина только для серийных номеров в настройках поверок. */
+#set-sgvs, #set-shvs, #set-see { width: 100%; min-width: 0; max-width: 100%; }
 .color-swatch { width: 22px; height: 22px; border-radius: var(--radius-full); cursor: pointer; border: 2px solid transparent; transition: transform .15s; }
 .color-swatch:hover { transform: scale(1.2); }
 .color-swatch.active { border-color: var(--text); }
@@ -1926,7 +1932,7 @@ const ACHS=[
 /* ============================================================ STATE ============================================================ */
 let allData={}, curIdx=0;
 let settings={nameV:'Вадимовна',nameMe:'Я',area:27,title:'Коммуналка',accent:'#5b8cff',pattern:'none',sounds:false,devMode:false};
-let meter={sgvs:'ПУЛЬСАР · 19-3097262',shvs:'ПУЛЬСАР · 19-3097272',see:'Меркурий-200.02 · 41804817',vgvs:'2026-07-13',vhvs:'2027-03-13',vee:'2036-01-01'};
+let meter={sgvs:'ПУЛЬСАР · 19-3097262',shvs:'ПУЛЬСАР · 19-3097272',see:'Меркурий-200.02 · 41804817',vgvs:'2032-07-06',vhvs:'2032-09-16',vee:'2036-01-01'};
 let versions=[], autoTimer=null;
 let konamiSeq=[];
 // Для ачивки "Хозяин дома" — три области тронуты за один визит (сбрасывается при перезагрузке)
