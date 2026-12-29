@@ -767,6 +767,7 @@ input.changed { border-color: var(--yellow)!important; background: rgba(251,191,
    ============================================================ */
 .overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); z-index:var(--z-modal); align-items: center; justify-content: center; }
 .overlay.open { display: flex; }
+#sync-recovery-banner[hidden],#sync-recovery-restore[hidden]{display:none!important;}
 .bill-matched { text-decoration: underline dotted var(--accent); text-underline-offset: 3px; }
 #app-confirm .modal { max-height:85dvh;overflow:auto;overscroll-behavior:contain; }
 #bill-overlay .modal { width:92%;max-width:440px;max-height:85dvh;overflow:auto;overscroll-behavior:contain;text-align:left;padding:16px; }
@@ -1454,6 +1455,15 @@ html.dev-mode #settings-btn{
        #month-progress-bar убран как дублирующий текстовый прогресс Hero
        фазы IN_PROGRESS ("Вода✓ ЭЭ✓..."). Если что-то из этого понадобится
        вернуть — искать здесь, не переизобретать заново. -->
+  <div id="sync-recovery-banner" hidden style="margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface)">
+    <div style="font-weight:600;margin-bottom:6px">Восстановление данных</div>
+    <p id="sync-recovery-text" style="font-size:12px;color:var(--muted);line-height:1.5;margin:0 0 10px"></p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-ghost btn-sm" onclick="syncCloud(true)">Проверить связь</button>
+      <button class="btn btn-ghost btn-sm" onclick="openSection('set-data')">Резервные копии</button>
+      <button class="btn btn-sm" id="sync-recovery-restore" hidden onclick="confirmRecoveryRestore()">Восстановить в облаке</button>
+    </div>
+  </div>
   <div id="hero-zone"></div>
 
   <div id="onboarding-hint" style="display:none"></div>
@@ -1841,8 +1851,11 @@ setTimeout(function(){
     setTimeout(function(){
       try {
         if(typeof allData !== 'undefined') {
-          var saved = lsGet('kv5');
-          if(saved) { allData = JSON.parse(saved); _dbg('✓ localStorage loaded'); }
+          // Таймаут не должен поздно заменить уже загруженные данные старым кешем.
+          if(!_bootFinished&&!usableMonths(allData).length){
+            var copy=bestRecoveryCopy(readLocalData(),null);
+            if(copy)allData=JSON.parse(JSON.stringify(copy.data));
+          }
           if(typeof hideSplash==='function') hideSplash();
           if(typeof loadMonth==='function') loadMonth();
         } else {
@@ -1970,6 +1983,7 @@ let db=null, DOC=null;
       синхронизации, отправляем данные устройства; если менялось — спрашиваем. */
 let cloudReady=false, syncState='ok';
 let _syncBusy=false, _autoPending=false, _needPush=false, _pendingConflict=null, _syncNote='';
+let _syncRecovery=null, _conflictAwaiting=false, _bootFinished=false;
 let _fbRun=Promise.resolve(false);
 
 function lsGet(k){try{return localStorage.getItem(k);}catch(e){logError('lsGet:'+k,e);return null;}}
@@ -2003,11 +2017,88 @@ function readLocalData(){
   const o=lsJSON('kv5',null);return o&&typeof o==='object'&&!Array.isArray(o)?o:null;
 }
 function countMonths(o){return Object.keys(o||{}).filter(k=>/^[0-9]{4}-[0-9]{2}$/.test(k)).length;}
-function setSyncState(s){syncState=s;updateOnlineStatus();}
+function setSyncState(s){syncState=s;updateOnlineStatus();updateRecoveryBanner();}
 function keepLocalCopy(local){
+  if(!usableMonths(local).length)return;
   versions.unshift({t:new Date().toISOString(),d:JSON.stringify(local)});
   if(versions.length>VERSIONS_MAX)versions=versions.slice(0,VERSIONS_MAX);
   lsSet('kversions',JSON.stringify(versions));
+}
+
+// Никогда не заменяем историю пустым или явно неполным ответом облака.
+// Количество объектов с prev-* отражает созданные, а не только названные месяцы.
+function usableMonths(o){
+  return Object.keys(o||{}).filter(k=>/^\d{4}-(0[1-9]|1[0-2])$/.test(k)&&
+    o[k]&&typeof o[k]==='object'&&!Array.isArray(o[k])&&hasPrevMeters(o[k])).sort();
+}
+function bestRecoveryCopy(local,cloud){
+  const cloudMonths=usableMonths(cloud),localMonths=usableMonths(local);
+  let candidate=localMonths.length?{data:local,source:'устройство'}:null;
+  // Если основная копия отсутствует или выглядит как сброс до стартового
+  // месяца, проверяем сохранённые версии. Не восстанавливаем их в облако без Да.
+  if(localMonths.length<=1&&cloudMonths.length<=1){
+    for(const v of versions){
+      try{
+        const d=JSON.parse(v.d);
+        if(usableMonths(d).length>(candidate?usableMonths(candidate.data).length:0))
+          candidate={data:d,source:'история версий'};
+      }catch(e){/* отдельная повреждённая версия не мешает остальным */}
+    }
+  }
+  return candidate;
+}
+function updateRecoveryBanner(){
+  const el=document.getElementById('sync-recovery-banner');if(!el)return;
+  const n=usableMonths(allData).length;
+  const visible=!!_syncRecovery||(_bootFinished&&n===0);
+  el.hidden=!visible;
+  if(!visible)return;
+  document.getElementById('sync-recovery-text').textContent=_syncRecovery?
+    (n?'Облако: '+_syncRecovery.cloudCount+' мес. Показана сохранённая копия: '+n+' мес. ('+_syncRecovery.source+'). Запись в облако приостановлена.':'Облако не содержит данных. Автоматическая запись остановлена.'):
+    'Данные не загрузились. Проверьте соединение или импортируйте резервную копию.';
+  document.getElementById('sync-recovery-restore').hidden=!(_syncRecovery&&n);
+}
+async function confirmRecoveryRestore(){
+  const r=_syncRecovery;if(!r||!usableMonths(allData).length)return;
+  const n=usableMonths(allData).length;
+  showConfirm('Восстановить '+n+' мес. из показанной копии в облако? В облаке сейчас '+r.cloudCount+' мес. Текущая облачная копия, если она есть, будет сохранена в истории версий этого устройства.',async()=>{
+    if(_syncRecovery!==r)return;
+    try{
+      const latest=await readCloud();
+      if(dataHash(latest||{})!==r.hash){
+        showFabToast('Облако изменилось. Нажмите «Проверить связь» и проверьте данные заново.');return;
+      }
+      if(usableMonths(latest).length)keepLocalCopy(latest);
+      _syncRecovery=null;cloudReady=true;
+      const saved=await fbSave();
+      updateRecoveryBanner();
+      showFabToast(saved?'Данные восстановлены в облаке':'Копия сохранена на устройстве');
+    }catch(e){logError('recoverCloud',e);showFabToast('Не удалось проверить облако. Локальная копия сохранена.');}
+  },null);
+}
+// Явный импорт/откат подтверждён пользователем. Если во время восстановления
+// облако успело измениться, сначала остаёмся на локальной копии и сверяем заново.
+async function saveExplicitRestore(){
+  const r=_syncRecovery;
+  if(r){
+    // Сначала фиксируем импорт на устройстве; guard не даст отправить в облако.
+    await fbSave();
+    try{
+      const latest=await readCloud();
+      if(dataHash(latest||{})===r.hash){
+        if(usableMonths(latest).length)keepLocalCopy(latest);
+        _syncRecovery=null;cloudReady=true;
+      }else{
+        _syncRecovery=null;cloudReady=false;lsDel('ksynchash');lsDel('ksyncattempt');
+      }
+    }catch(e){
+      _syncRecovery=null;cloudReady=false;
+      logError('restore:readCloud',e);
+    }
+  }
+  const saved=r?(cloudReady&&!_syncRecovery?await pushCloud():false):await fbSave();
+  updateRecoveryBanner();
+  return saved;
 }
 
 function ensureDoc(){
@@ -2031,12 +2122,14 @@ function ensureDoc(){
 async function readCloud(){
   ensureDoc();
   if(!DOC) throw new Error('Firebase not available');
-  const d=await Promise.race([DOC.get(),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_TIMEOUT))]);
+  const d=await Promise.race([DOC.get({source:'server'}),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),FIREBASE_TIMEOUT))]);
   if(d.metadata&&d.metadata.fromCache) throw new Error('cache only');
   return d.exists?(d.data()||{}):null;
 }
 
 function adoptCloud(data,hash){
+  const local=readLocalData();
+  if(usableMonths(local).length&&dataHash(local)!==hash)keepLocalCopy(local);
   allData=data;
   lsDel('kdirty');lsDel('ksyncattempt');
   lsSet('ksynchash',hash);
@@ -2046,31 +2139,43 @@ function adoptCloud(data,hash){
 // Решает, чьи данные главнее, после успешного чтения облака
 function reconcileCloud(cloud){
   const data=cloud||{},hash=dataHash(data);
-  const local=lsGet('kdirty')?readLocalData():null;
+  const local=readLocalData(),dirty=!!lsGet('kdirty');
   const base=lsGet('ksynchash'),attempt=lsGet('ksyncattempt');
+  const cloudMonths=usableMonths(data),candidate=bestRecoveryCopy(local,data);
+  const missing=candidate?usableMonths(candidate.data).some(m=>!cloudMonths.includes(m)):false;
+  _syncRecovery=null;_pendingConflict=null;_needPush=false;
   cloudReady=true;
-  if(!local||dataHash(local)===hash){adoptCloud(data,hash);return;}
-  // Облако пусто или не менялось (либо там наша же последняя попытка) — отправляем устройство
-  if(cloud===null||hash===base||hash===attempt){allData=local;_needPush=true;return;}
+  // Обычная офлайн-запись добавила новый месяц, а сервер не менялся —
+  // это ожидаемое продолжение истории, а не потеря данных в облаке.
+  if(cloudMonths.length&&dirty&&usableMonths(local).length&&(hash===base||hash===attempt)){
+    allData=local;_needPush=true;return;
+  }
+  if(!cloudMonths.length||missing){
+    // Показываем более полную копию, не трогаем kv5 и не записываем облако.
+    allData=missing?JSON.parse(JSON.stringify(candidate.data)):data;
+    _syncRecovery={hash,cloudCount:cloudMonths.length,source:missing?candidate.source:'облако'};
+    return;
+  }
+  if(!dirty||!usableMonths(local).length||dataHash(local)===hash){adoptCloud(data,hash);return;}
+  if(hash===base||hash===attempt){allData=local;_needPush=true;return;}
   keepLocalCopy(local);
-  // Устройство ни разу не синхронизировалось: его данные не основаны на облаке, облако важнее
-  if(!base){adoptCloud(data,hash);_syncNote='Загружены данные из облака. Копия с устройства — в истории версий';return;}
-  // kdirty и ksynchash не трогаем до ответа: закрытие приложения не должно решить вопрос молча
+  // Даже без прежнего отпечатка нельзя молча выбрасывать неподтверждённые правки.
   allData=data;_pendingConflict=local;
 }
 
 // Шаги после применения данных, которые нельзя делать до отрисовки
 function finishReconcile(){
   if(_syncNote){showFabToast(_syncNote);_syncNote='';}
+  if(_syncRecovery){setSyncState('pending');return;}
   if(_pendingConflict){
-    const local=_pendingConflict,cloudData=allData;_pendingConflict=null;
+    const local=_pendingConflict,cloudData=allData;_pendingConflict=null;_conflictAwaiting=true;
     setSyncState('pending');
     showConfirm(
       'На этом устройстве есть изменения, которые не дошли до облака, но облако тоже изменилось.<br><br>'+
       'Устройство: '+countMonths(local)+' мес. Облако: '+countMonths(cloudData)+' мес.<br><br>'+
       '<b>Да</b> — заменить облако данными устройства.<br><b>Отмена</b> — оставить облако, копия устройства останется в истории версий.',
-      ()=>{allData=local;lsSet('kv5',JSON.stringify(local));refreshAfterSync();pushCloud();},
-      ()=>{adoptCloud(cloudData,dataHash(cloudData));setSyncState('ok');}
+      ()=>{_conflictAwaiting=false;allData=local;lsSet('kv5',JSON.stringify(local));refreshAfterSync();pushCloud();},
+      ()=>{_conflictAwaiting=false;adoptCloud(cloudData,dataHash(cloudData));refreshAfterSync();setSyncState('ok');}
     );
     return;
   }
@@ -2083,6 +2188,10 @@ function refreshAfterSync(){
     migrateData();
     if(allData._achs)lsSet('kachs',JSON.stringify(allData._achs));
     if(allData._prestige)lsSet('kprestige',JSON.stringify(allData._prestige));
+    const available=usableMonths(allData);
+    if(available.length&&!isCreatedMonth(curMonth())&&!settings.devMode){
+      const last=available[available.length-1];ensureMonthExists(last);curIdx=Math.max(0,MK.indexOf(last));
+    }
     loadMonth();updateVerify();updateStreak();updatePrestigeBadge();updateXPDisplay();updateOnboarding();
     const active=document.querySelector('.page.active');
     if(active)switchTab(active.id.replace('page-',''));
@@ -2090,17 +2199,19 @@ function refreshAfterSync(){
 }
 
 // Догоняет облако, если при запуске или записи связи не было
-async function syncCloud(){
-  if(_syncBusy||_fbSaving||_autoPending||!navigator.onLine)return;
-  if(cloudReady&&!lsGet('kdirty'))return;
+async function syncCloud(force=false){
+  if(_syncBusy||_fbSaving||_autoPending||_conflictAwaiting||!navigator.onLine)return;
+  if(_syncRecovery&&!force)return;
+  if(cloudReady&&!lsGet('kdirty')&&!force)return;
   _syncBusy=true;
   try{
-    if(cloudReady){await pushCloud();return;}
+    if(cloudReady&&!force){await pushCloud();return;}
     const before=dataHash(allData);
     reconcileCloud(await readCloud());
     if(dataHash(allData)!==before)refreshAfterSync();
     finishReconcile();
   }catch(e){
+    cloudReady=false;
     logError('syncCloud',e);
     setSyncState('pending');
   }finally{
@@ -2111,7 +2222,7 @@ async function syncCloud(){
 function syncBadgeTap(){
   haptic(20);
   showFabToast(syncState==='error'?'Не удалось записать в облако. Данные на устройстве, повторим':'Ждём связь с облаком. Данные на устройстве');
-  syncCloud();
+  syncCloud(true);
 }
 
 async function fbLoad(){
@@ -2121,16 +2232,16 @@ async function fbLoad(){
     reconcileCloud(await readCloud());
   }catch(e){
     logError('fbLoad',e);
-    allData=readLocalData()||{};
-    _syncNote=cloudReady?'':'Нет связи с облаком. Показана копия с устройства';
+    const copy=bestRecoveryCopy(readLocalData(),null);
+    allData=copy?JSON.parse(JSON.stringify(copy.data)):{};
+    _syncNote=copy?'Нет связи с облаком. Показана сохранённая копия':'Нет связи с облаком. Резервная копия не найдена';
   }
   try{
     migrateData(); // F-008: версия данных проверена и при необходимости мигрирована
-    if(!allData['2026-05']){allData['2026-05']=MAY26;if(cloudReady)fbSave();}
+    // Не создаём стартовый месяц поверх неожиданно пустой базы.
     if(allData._achs)lsSet('kachs',JSON.stringify(allData._achs));
     if(allData._prestige)lsSet('kprestige',JSON.stringify(allData._prestige));
-    // Одноразовая очистка мусорных cur-* в несозданных месяцах
-    cleanOrphanData();
+    // При загрузке не удаляем показания из импортированной истории.
   }catch(e){appError(e,'fbLoad:postprocess','Ошибка: подробности в Настройки → Данные');}
   hideSplash();
   hideSkeleton();
@@ -2143,11 +2254,15 @@ async function fbLoad(){
     const _curIdx=MK.indexOf(_curMK);
     if(_curIdx!==-1) curIdx=_curIdx;
     else curIdx=MK.length-1; // защитная страховка — в норме сюда уже не попадаем
+    const available=usableMonths(allData);
+    if(available.length&&!isCreatedMonth(curMonth())&&!settings.devMode){
+      const last=available[available.length-1];ensureMonthExists(last);curIdx=Math.max(0,MK.indexOf(last));
+    }
     loadMonth();updateVerify();updateStreak();updatePrestigeBadge();checkEaster();
     updateXPDisplay();updateOnboarding();
     checkTariffSuggestion();
       }catch(e){logError('render',e,'Ошибка: подробности в Настройки → Данные');_dbg('<span style="color:#f87171">RENDER ERR: '+e.message+'</span>');}
-  _syncBusy=false;
+  _syncBusy=false;_bootFinished=true;
   if(cloudReady)finishReconcile();
   else{setSyncState('pending');if(_syncNote){showFabToast(_syncNote);_syncNote='';}}
 }
@@ -2157,6 +2272,7 @@ let _fbSaving=false;
 let _fbPending=false;
 
 async function fbSave(){
+  if(_conflictAwaiting||!usableMonths(allData).length){setSyncState('pending');return false;}
   // Сохраняем версию и локально — всегда немедленно. Переполненное хранилище
   // не должно мешать записи в облако.
   versions.unshift({t:new Date().toISOString(),d:JSON.stringify(allData)});
@@ -2169,6 +2285,7 @@ async function fbSave(){
 
 // true — облако подтвердило запись, false — данные пока только на устройстве
 function pushCloud(){
+  if(_syncRecovery||_conflictAwaiting||!usableMonths(allData).length){setSyncState('pending');return Promise.resolve(false);}
   // Если уже идёт сохранение — помечаем что нужен ещё один проход
   if(_fbSaving){_fbPending=true;return _fbRun;}
   if(!cloudReady||!navigator.onLine||!DOC){setSyncState('pending');return Promise.resolve(false);}
@@ -2393,7 +2510,7 @@ function render(){
   ['kaprem','gvs-voda','gvs-pod','otop','hvs','vodo','soderzh','bezop','tko','tv','oi-ee-d','oi-ee-n','oi-vo','oi-gvs','oi-gvsp','oi-hvs','t1','t2','inet'].forEach(id=>{const e=document.getElementById('tdisp-'+id);if(e){const v=gv('t-'+id);const vs=v>0?v.toLocaleString('ru-RU',{maximumFractionDigits:6}):'—';e.textContent=vs;e.setAttribute('data-tip',(v>0?'Ставка: '+vs:'Ставка не задана')+'\nИзменить — в Настройках → Тарифы');}});
   setT('tot-mosob',c.mosob>0?fmt(c.mosob):'—');setT('tot-pik',c.pik>0?fmt(c.pik):'—');setT('tot-mosen',c.ee>0?fmt(c.ee):'—');setT('tot-inet',c.inet>0?fmt(c.inet):'—');
   setT('ft-grand',c.grand>0?fmt(c.grand):'—');setT('ft-v',c.vadim>0?fmt(c.vadim):'—');setT('ft-me',c.me>0?fmt(c.me):'—');
-  highlightTariffs();updatePaidUI(c);renderHero(c);
+  highlightTariffs();updatePaidUI(c);renderHero(c);updateRecoveryBanner();
   // Постобработка (ранее были патчи — теперь всё здесь)
   updateOnboarding();
   updateYoY();
@@ -3115,7 +3232,7 @@ async function autoSave(){
 }
 
 async function autoArchive(){
-  if(!cloudReady)return;
+  if(!cloudReady||_syncRecovery||_conflictAwaiting||!usableMonths(allData).length)return;
   const now=new Date(),k='last_arch',kAttempt='last_arch_attempt',last=lsGet(k);
   if(!last||new Date(last).getMonth()!==now.getMonth()){
     // Если сеть недоступна, не долбим Firestore на каждый автосейв —
@@ -3513,7 +3630,7 @@ function importJSON(e){
     }
     if(parsed.schema===BILL_PATCH_SCHEMA){importBillPatch(parsed);return;}
     const importMonths=Object.keys(parsed).filter(k=>/^[0-9]{4}-[0-9]{2}$/.test(k));
-    if(!importMonths.length||importMonths.some(k=>!parsed[k]||typeof parsed[k]!=='object'||Array.isArray(parsed[k]))){
+    if(!importMonths.length||usableMonths(parsed).length!==importMonths.length){
       appError(new Error('no months'),'importJSON:structure');
       showFabToast('Ошибка импорта: в файле нет данных по месяцам');
       return;
@@ -3528,8 +3645,10 @@ function importJSON(e){
         try{
           keepLocalCopy(allData);
           allData=parsed;
-          await fbSave();
-          loadMonth();
+          const save=saveExplicitRestore();
+          const last=usableMonths(allData).at(-1);ensureMonthExists(last);curIdx=Math.max(0,MK.indexOf(last));
+          refreshAfterSync();
+          await save;
         }catch(err){
           appError(err,'importJSON:apply');
           showFabToast('Ошибка применения импорта');
@@ -4245,8 +4364,8 @@ function restoreArchive(i){
         if(allData[last]._paid){createNextMonth(last);last=nextCalendarMonthKey(last);}
         ensureMonthExists(last);
         curIdx=Math.max(0,MK.indexOf(last));
-        const saved=await fbSave();
-        refreshAfterSync();
+        const save=saveExplicitRestore();
+        refreshAfterSync();const saved=await save;
         renderVersionList();
         showFabToast(saved?'Архив восстановлен':'Архив восстановлен на устройстве, в облако отправим при связи');
       }catch(e){
@@ -4267,16 +4386,17 @@ async function restoreVersion(i){
       return;
     }
     // Минимальная проверка структуры — должен быть объект с месяцами
-    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!usableMonths(parsed).length){
       appError(new Error('invalid structure'),'restoreVersion:structure');
       showFabToast('Ошибка: неверный формат версии');
       return;
     }
     // allData не трогаем пока всё не прошло проверки
     try{
+      keepLocalCopy(allData);
       allData=parsed;
-      await fbSave();
-      loadMonth();
+      const save=saveExplicitRestore();
+      refreshAfterSync();await save;
       const lbl=document.getElementById('autosave-lbl');
       if(lbl){lbl.textContent='Версия восстановлена ✓';lbl.className='autosave-lbl ok';setTimeout(()=>{lbl.textContent='';lbl.className='autosave-lbl';},2500);}
     }catch(e){
@@ -5935,8 +6055,9 @@ async function runHealthCheck(){
   let fbOk=false,fbErr='';
   if(typeof db!=='undefined'&&db!==null&&typeof DOC!=='undefined'&&DOC){
     try{
-      await Promise.race([DOC.get(),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),3000))]);
-      fbOk=true;
+      const snap=await Promise.race([DOC.get({source:'server'}),new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),3000))]);
+      fbOk=snap.exists&&usableMonths(snap.data()).length>0;
+      if(!fbOk)fbErr='облачная база пуста';
     }catch(e){fbOk=false;fbErr=e.message;}
   }
   results.push({icon:'☁',label:'Синхронизация',status:fbOk?'ok':'warn',msg:fbOk?'Firebase подключён':'Используется localStorage'+(fbErr?' ('+fbErr+')':'')});
